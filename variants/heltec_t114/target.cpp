@@ -20,7 +20,20 @@ WRAPPER_CLASS radio_driver(radio, board);
 VolatileRTCClock fallback_clock;
 AutoDiscoverRTCClock rtc_clock(fallback_clock);
 
-#if ENV_INCLUDE_GPS
+#if ENV_INCLUDE_GPS && defined(GPS_UBX)
+// u-blox M10 module in UBX mode (e.g. HGLRC M100 Mini). GPS_UBX_PIN_TX (module TX,
+// into the CPU) and GPS_UBX_PIN_RX (module RX) default to the GPS connector.
+#include <helpers/sensors/UbxLocationProvider.h>
+#ifndef GPS_UBX_PIN_TX
+  #define GPS_UBX_PIN_TX PIN_GPS_TX
+#endif
+#ifndef GPS_UBX_PIN_RX
+  #define GPS_UBX_PIN_RX PIN_GPS_RX
+#endif
+UbxGpsDriver gps_driver(Serial1, GPS_UBX_PIN_TX, GPS_UBX_PIN_RX);
+UbxLocationProvider nmea(gps_driver, &rtc_clock);
+EnvironmentSensorManager sensors = EnvironmentSensorManager(nmea);
+#elif ENV_INCLUDE_GPS
 #include <helpers/sensors/MicroNMEALocationProvider.h>
 NmeaGpsDriver gps_driver(Serial1);
 MicroNMEALocationProvider nmea(gps_driver, &rtc_clock);
