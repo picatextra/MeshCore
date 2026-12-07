@@ -14,6 +14,11 @@
 //   GPS_UBX_BAUD_PROBE_LIST  rates tried next if the receiver does not answer
 //   GPS_UBX_DYNMODEL         CFG-NAVSPG-DYNMODEL: 0 portable (default), 2 stationary,
 //                            3 pedestrian, 4 automotive, 6..8 airborne
+//   GPS_UBX_PSM_PERIOD       seconds between position updates in the receiver's own
+//                            on/off power save mode (PSMOO), at least 5; 0 = always
+//                            tracking (default). The receiver sleeps between fixes.
+//   GPS_UBX_PSM_ONTIME       seconds to keep tracking after each PSMOO fix (default 5,
+//                            enough for the clock sync, which needs a few fixes in a row)
 
 #ifndef GPS_UBX_BAUD_RATE
     #define GPS_UBX_BAUD_RATE 115200
@@ -26,6 +31,17 @@
 #ifndef GPS_UBX_DYNMODEL
     #define GPS_UBX_DYNMODEL 0
 #endif
+
+#ifndef GPS_UBX_PSM_PERIOD
+    #define GPS_UBX_PSM_PERIOD 0
+#endif
+
+#ifndef GPS_UBX_PSM_ONTIME
+    #define GPS_UBX_PSM_ONTIME 5
+#endif
+
+static_assert(GPS_UBX_PSM_PERIOD == 0 || GPS_UBX_PSM_PERIOD >= 5,
+              "GPS_UBX_PSM_PERIOD must be 0 or at least 5 seconds");
 
 #ifndef GPS_UBX_ACK_TIMEOUT_MS
     #define GPS_UBX_ACK_TIMEOUT_MS 250
@@ -116,6 +132,7 @@ public:
 private:
     UbxParser _parser;   // only for ACKs while configuring
     bool _configured = false;
+    bool _psmActive = false;
 
     struct CfgItem {
         uint32_t key;
@@ -127,8 +144,9 @@ private:
         for (uint8_t i = 0; i < size; i++) *p++ = (uint8_t)(v >> (8 * i));
     }
 
-    // UART RX activity wakes the receiver from backup sleep (see sleep()).
-    // The first bytes after wake-up can be lost, so these are only filler.
+    // UART RX activity wakes the receiver from backup sleep (see sleep()) and from
+    // the inactive phase of power save mode. The first bytes after wake-up can be
+    // lost, so these are only filler.
     void wake() {
         static const uint8_t filler[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
         write(filler, sizeof(filler));
@@ -169,7 +187,6 @@ private:
 
     bool tryBaud(uint32_t baud) {
         reopenSerial(baud);
-        wake();
         if (!configure(GPS_UBX_ACK_TIMEOUT_MS)) return false;
         setBaudRate(baud);
         MESH_DEBUG_PRINTLN("UBX GPS found at %lu baud", (unsigned long)baud);
@@ -197,7 +214,7 @@ public:
     }
 
     // Puts the receiver in UBX-only mode with NAV-PVT at 1 Hz. Blocks up to about
-    // 2 * timeout_ms. Returns true if the receiver acknowledged the main settings.
+    // 100 ms + 3 * timeout_ms. Returns true if the receiver acknowledged the main settings.
     bool configure(uint32_t timeout_ms = GPS_UBX_ACK_TIMEOUT_MS) {
         static const CfgItem required[] = {
             { 0x10730001, 1, 1 },     // CFG-UART1INPROT-UBX
@@ -219,12 +236,40 @@ public:
             { 0x2091005c, 1, 0 },     // CFG-MSGOUT-UBX_NAV_TIMEUTC_UART1
         };
         if (!hasSerial()) return false;
+        wake();   // it may be asleep in power save mode
         _configured = valset(required, sizeof(required) / sizeof(required[0]), timeout_ms);
         if (_configured) valset(optional, sizeof(optional) / sizeof(optional[0]), timeout_ms);
+        if (_configured) configurePowerSave(timeout_ms);
         return _configured;
     }
 
+    // On/off power save (PSMOO): the receiver wakes every GPS_UBX_PSM_PERIOD seconds,
+    // gets a fix, tracks for GPS_UBX_PSM_ONTIME seconds and sleeps again. With
+    // GPS_UBX_PSM_PERIOD 0, turns off a power save mode left in battery-backed RAM.
+    bool configurePowerSave(uint32_t timeout_ms = GPS_UBX_ACK_TIMEOUT_MS) {
+        static const CfgItem psm[] = {
+            { 0x40d00002, 4, GPS_UBX_PSM_PERIOD },  // CFG-PM-POSUPDATEPERIOD
+            { 0x40d00003, 4, GPS_UBX_PSM_PERIOD },  // CFG-PM-ACQPERIOD: retry after a failed fix
+            { 0x30d00005, 2, GPS_UBX_PSM_ONTIME },  // CFG-PM-ONTIME
+            { 0x10d00009, 1, 1 },                   // CFG-PM-WAITTIMEFIX: on time starts at a time fix
+            { 0x10d0000a, 1, 1 },                   // CFG-PM-UPDATEEPH: keep ephemeris fresh
+            { 0x20d00001, 1, 1 },                   // CFG-PM-OPERATEMODE: PSMOO
+        };
+        static const CfgItem full[] = {
+            { 0x20d00001, 1, 0 },                   // CFG-PM-OPERATEMODE: FULL
+        };
+        if (GPS_UBX_PSM_PERIOD > 0) {
+            _psmActive = valset(psm, sizeof(psm) / sizeof(psm[0]), timeout_ms);
+            MESH_DEBUG_PRINTLN("UBX GPS power save %s", _psmActive ? "on" : "refused");
+        } else {
+            valset(full, sizeof(full) / sizeof(full[0]), timeout_ms);
+            _psmActive = false;
+        }
+        return _psmActive;
+    }
+
     bool isConfigured() const { return _configured; }
+    bool isPowerSaveActive() const { return _psmActive; }
 
     // UBX-RXM-PMREQ: backup sleep until UART RX activity; begin() wakes it again.
     // Also sent when the board cuts the GPS power: the module may sit on an
@@ -247,11 +292,13 @@ public:
     void reset() override {
         NmeaGpsDriver::reset();
         _configured = false;   // a reset pulse clears the RAM settings
+        _psmActive = false;
     }
 
     void stop() override {
         if (isStarted()) sleep();
         _configured = false;
+        _psmActive = false;
         NmeaGpsDriver::stop();
     }
 

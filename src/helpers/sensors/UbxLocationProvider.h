@@ -8,6 +8,8 @@
 // Location provider for u-blox receivers in UBX mode (see UbxGpsDriver), fed by
 // UBX-NAV-PVT. Same behaviour as MicroNMEALocationProvider: last fix, periodic
 // acquisition (`gps period`), first-fix timeout, one-shot acquisition, clock sync.
+// With GPS_UBX_PSM_PERIOD the receiver sleeps between fixes on its own: leave the GPS
+// on and `gps period` at 0, the last fix is kept between updates.
 
 #ifndef GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
     #define GPS_PERIODIC_ACQUISITION_TIMEOUT_MS 300000UL
@@ -381,9 +383,10 @@ public:
         formatAge(pvt_age, sizeof(pvt_age), _pvt_seen, _pvt_ms);
         formatAge(fix_age, sizeof(fix_age), _lastFix.valid, _lastFix.acquiredAt);
         snprintf(out, out_size,
-            "ubx en:%u cfg:%u ub:%lu ua:%s ok:%lu bad:%lu pa:%s sat:%ld fix:%u fa:%s bc:%lu sc:%lu fm:%u",
+            "ubx en:%u cfg:%u psm:%u ub:%lu ua:%s ok:%lu bad:%lu pa:%s sat:%ld fix:%u fa:%s bc:%lu sc:%lu fm:%u",
             isActive() ? 1U : 0U,
             _driver->isConfigured() ? 1U : 0U,
+            _driver->isPowerSaveActive() ? 1U : 0U,
             (unsigned long)_uart_bytes,
             uart_age,
             (unsigned long)_parser.framesOk,
