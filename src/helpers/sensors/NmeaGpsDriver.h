@@ -132,15 +132,6 @@ class NmeaGpsDriver : public GpsDriver {
         _started = true;
     }
 
-    void reopenSerial(uint32_t baud) {
-        _hardwareSerial->end();
-        if (_txPin != -1 && _rxPin != -1) {
-            _hardwareSerial->setPins(_txPin, _rxPin);
-        }
-        _hardwareSerial->begin(baud);
-        drain();
-    }
-
     // True if a complete NMEA sentence with a valid checksum arrives within timeout_ms.
     bool seesValidNmea(uint32_t timeout_ms) {
         char line[100];
@@ -200,6 +191,21 @@ class NmeaGpsDriver : public GpsDriver {
         if (_peripheralPower != nullptr) _peripheralPower->release();
         _started = false;
     }
+
+protected:
+    void reopenSerial(uint32_t baud) {
+        _hardwareSerial->end();
+        if (_txPin != -1 && _rxPin != -1) {
+            _hardwareSerial->setPins(_txPin, _rxPin);
+        }
+        _hardwareSerial->begin(baud);
+        drain();
+    }
+
+    bool hasSerial() const { return _hardwareSerial != nullptr; }
+    bool isStarted() const { return _started; }
+    uint32_t baudRate() const { return _baudRate; }
+    void setBaudRate(uint32_t baud) { _baudRate = baud; }
 
 public:
     NmeaGpsDriver() = default;
@@ -329,6 +335,10 @@ public:
 
     void drain() {
         while (available() > 0) read();
+    }
+
+    size_t write(const uint8_t* data, size_t len) {
+        return _hardwareSerial == nullptr ? 0 : _hardwareSerial->write(data, len);
     }
 
     void sendNmeaSentence(const char* sentence) {

@@ -15,7 +15,13 @@ WRAPPER_CLASS radio_driver(radio, board);
 ESP32RTCClock fallback_clock;
 AutoDiscoverRTCClock rtc_clock(fallback_clock);
 
-#if ENV_INCLUDE_GPS
+#if ENV_INCLUDE_GPS && defined(GPS_UBX)
+  // u-blox M10 module in UBX mode (e.g. HGLRC M100 Mini) on the GPS header
+  #include <helpers/sensors/UbxLocationProvider.h>
+  UbxGpsDriver gps_driver(Serial1);
+  UbxLocationProvider nmea(gps_driver, &rtc_clock);
+  EnvironmentSensorManager sensors = EnvironmentSensorManager(nmea);
+#elif ENV_INCLUDE_GPS
   #include <helpers/sensors/MicroNMEALocationProvider.h>
   NmeaGpsDriver gps_driver(Serial1);
   MicroNMEALocationProvider nmea(gps_driver, &rtc_clock);
