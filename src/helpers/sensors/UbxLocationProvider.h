@@ -10,6 +10,7 @@
 // acquisition (`gps period`), first-fix timeout, one-shot acquisition, clock sync.
 // With GPS_UBX_PSM_PERIOD the receiver sleeps between fixes on its own: leave the GPS
 // on and `gps period` at 0, the last fix is kept between updates.
+// GPS_UBX_DEBUG prints each NAV-PVT and the `gps diag` line every 5 s on Serial.
 
 #ifndef GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
     #define GPS_PERIODIC_ACQUISITION_TIMEOUT_MS 300000UL
@@ -38,6 +39,7 @@ class UbxLocationProvider : public LocationProvider {
         long altitude = 0;        // mm above mean sea level
         long satellites = 0;
         uint8_t dop10 = 255;      // position DOP in tenths (NAV-PVT has no HDOP), 255 = unknown
+        uint8_t psmState = 0;     // 0 n/a, 1 enabled, 2 acquisition, 3 tracking, 4 power optimized, 5 inactive
         uint32_t epoch = 0;
     };
 
@@ -67,6 +69,9 @@ class UbxLocationProvider : public LocationProvider {
     uint32_t _stop_calls = 0;
     unsigned long _last_uart_ms = 0;
     bool _uart_seen = false;
+#ifdef GPS_UBX_DEBUG
+    unsigned long _next_debug = 0;
+#endif
 #ifdef GPS_GUARD
     GpsGuard _guard;
 #endif
@@ -106,6 +111,7 @@ class UbxLocationProvider : public LocationProvider {
         pvt.fixOk = (flags & 0x01) && pvt.fixType >= 2 && pvt.fixType <= 4 && !(flags3 & 0x01);
         pvt.timeOk = (valid & 0x07) == 0x07;   // validDate, validTime, fullyResolved
         pvt.satellites = p[23];
+        pvt.psmState = (flags >> 2) & 0x07;
         pvt.longitude = UbxParser::i4(p + 24) / 10;   // 1e-7 deg -> 1e-6 deg
         pvt.latitude = UbxParser::i4(p + 28) / 10;
         pvt.altitude = UbxParser::i4(p + 36);         // hMSL, mm
@@ -359,6 +365,11 @@ public:
             if (_parser.cls == UbxGpsDriver::CLS_NAV && _parser.id == UbxGpsDriver::ID_NAV_PVT &&
                 _parser.len == 92) {
                 decodePvt(_parser.payload);
+#ifdef GPS_UBX_DEBUG
+                Serial.printf("UBX PVT type:%u ok:%u sv:%ld pdop:%u.%u psm:%u lat:%ld lon:%ld alt:%ldmm t:%lu\n",
+                    _pvt.fixType, _pvt.fixOk ? 1U : 0U, _pvt.satellites, _pvt.dop10 / 10, _pvt.dop10 % 10,
+                    _pvt.psmState, _pvt.latitude, _pvt.longitude, _pvt.altitude, (unsigned long)_pvt.epoch);
+#endif
                 onPvt();
             }
         }
@@ -372,6 +383,15 @@ public:
         }
 
         updateTime();
+
+#ifdef GPS_UBX_DEBUG
+        if ((long)(millis() - _next_debug) >= 0) {
+            _next_debug = millis() + 5000;
+            char diag[160];
+            formatDiagnostics(diag, sizeof(diag));
+            Serial.printf("GPS on:%u %s\n", _gpsOn ? 1U : 0U, diag);
+        }
+#endif
     }
 
     void formatDiagnostics(char* out, size_t out_size) override {
