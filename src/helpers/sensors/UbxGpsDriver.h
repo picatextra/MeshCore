@@ -15,8 +15,11 @@
 //   GPS_UBX_DYNMODEL         CFG-NAVSPG-DYNMODEL: 0 portable (default), 2 stationary,
 //                            3 pedestrian, 4 automotive, 6..8 airborne
 //   GPS_UBX_PSM_PERIOD       seconds between position updates in the receiver's own
-//                            on/off power save mode (PSMOO), at least 5; 0 = always
-//                            tracking (default). The receiver sleeps between fixes.
+//                            power save mode; 0 = always tracking at 1 Hz (default)
+//   GPS_UBX_PSM_MODE         1 on/off operation (PSMOO, default): the receiver sleeps
+//                            between fixes, for periods of a minute or more (>= 5 s);
+//                            2 cyclic tracking (PSMCT): it stays locked on the
+//                            satellites, for short periods (<= 65 s)
 //   GPS_UBX_PSM_ONTIME       seconds to keep tracking after each PSMOO fix (default 5,
 //                            enough for the clock sync, which needs a few fixes in a row)
 
@@ -40,8 +43,16 @@
     #define GPS_UBX_PSM_ONTIME 5
 #endif
 
-static_assert(GPS_UBX_PSM_PERIOD == 0 || GPS_UBX_PSM_PERIOD >= 5,
-              "GPS_UBX_PSM_PERIOD must be 0 or at least 5 seconds");
+#ifndef GPS_UBX_PSM_MODE
+    #define GPS_UBX_PSM_MODE 1
+#endif
+
+static_assert(GPS_UBX_PSM_MODE == 1 || GPS_UBX_PSM_MODE == 2,
+              "GPS_UBX_PSM_MODE must be 1 (PSMOO) or 2 (PSMCT)");
+static_assert(GPS_UBX_PSM_PERIOD == 0 || GPS_UBX_PSM_MODE != 1 || GPS_UBX_PSM_PERIOD >= 5,
+              "GPS_UBX_PSM_PERIOD must be 0 or at least 5 seconds with PSMOO");
+static_assert(GPS_UBX_PSM_PERIOD == 0 || GPS_UBX_PSM_MODE != 2 || GPS_UBX_PSM_PERIOD <= 65,
+              "GPS_UBX_PSM_PERIOD must be at most 65 seconds with PSMCT (CFG-RATE-MEAS is in ms, U2)");
 
 #ifndef GPS_UBX_ACK_TIMEOUT_MS
     #define GPS_UBX_ACK_TIMEOUT_MS 250
@@ -243,10 +254,18 @@ public:
         return _configured;
     }
 
-    // On/off power save (PSMOO): the receiver wakes every GPS_UBX_PSM_PERIOD seconds,
-    // gets a fix, tracks for GPS_UBX_PSM_ONTIME seconds and sleeps again. With
-    // GPS_UBX_PSM_PERIOD 0, turns off a power save mode left in battery-backed RAM.
+    // Power save mode, GPS_UBX_PSM_MODE:
+    //  - on/off (PSMOO): the receiver wakes every GPS_UBX_PSM_PERIOD seconds, gets a fix,
+    //    tracks for GPS_UBX_PSM_ONTIME seconds and sleeps again.
+    //  - cyclic tracking (PSMCT): the receiver keeps tracking with one measurement every
+    //    GPS_UBX_PSM_PERIOD seconds (set with CFG-RATE-MEAS) and idles in between.
+    // With GPS_UBX_PSM_PERIOD 0, turns off a power save mode left in battery-backed RAM.
     bool configurePowerSave(uint32_t timeout_ms = GPS_UBX_ACK_TIMEOUT_MS) {
+        static const CfgItem psmct[] = {
+            { 0x30210001, 2, GPS_UBX_PSM_PERIOD * 1000UL },  // CFG-RATE-MEAS: the PSMCT period
+            { 0x10d0000a, 1, 1 },                   // CFG-PM-UPDATEEPH: keep ephemeris fresh
+            { 0x20d00001, 1, 2 },                   // CFG-PM-OPERATEMODE: PSMCT
+        };
         static const CfgItem psm[] = {
             { 0x40d00002, 4, GPS_UBX_PSM_PERIOD },  // CFG-PM-POSUPDATEPERIOD
             { 0x40d00003, 4, GPS_UBX_PSM_PERIOD },  // CFG-PM-ACQPERIOD: retry after a failed fix
@@ -258,7 +277,10 @@ public:
         static const CfgItem full[] = {
             { 0x20d00001, 1, 0 },                   // CFG-PM-OPERATEMODE: FULL
         };
-        if (GPS_UBX_PSM_PERIOD > 0) {
+        if (GPS_UBX_PSM_PERIOD > 0 && GPS_UBX_PSM_MODE == 2) {
+            _psmActive = valset(psmct, sizeof(psmct) / sizeof(psmct[0]), timeout_ms);
+            MESH_DEBUG_PRINTLN("UBX GPS cyclic tracking %s", _psmActive ? "on" : "refused");
+        } else if (GPS_UBX_PSM_PERIOD > 0) {
             _psmActive = valset(psm, sizeof(psm) / sizeof(psm[0]), timeout_ms);
             MESH_DEBUG_PRINTLN("UBX GPS power save %s", _psmActive ? "on" : "refused");
         } else {
