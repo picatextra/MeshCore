@@ -21,6 +21,9 @@
 #endif
 
 #include <helpers/ui/AbstractUITask.h>
+#if UI_SHOW_BATT_HOURS
+  #include <helpers/ui/BatteryRuntimeEstimator.h>
+#endif
 #include <helpers/CompanionNodePrefs.h>
 
 #ifdef UI_NO_DISCOVER_SCREEN
@@ -79,6 +82,10 @@ class UITask : public AbstractUITask {
   bool _locked = false;
   unsigned long _unlock_until = 0;
 #endif
+#if UI_SHOW_BATT_HOURS
+  BatteryRuntimeEstimator _batt_runtime;
+  unsigned long _next_batt_runtime = 0;
+#endif
 
   UIScreen* splash;
   UIScreen* home;
@@ -116,6 +123,9 @@ public:
   bool isButtonPressed() const;
 #if UI_HAS_JOYSTICK
   bool isLocked() const { return _locked; }
+#endif
+#if UI_SHOW_BATT_HOURS
+  int getBattHoursLeft() const { return _batt_runtime.hoursLeft(); }   // -1 = not known yet
 #endif
 
   BaseChatMesh* getMesh() const { return the_mesh; }

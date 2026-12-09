@@ -223,6 +223,32 @@ class HomeScreen : public UIScreen {
       display.drawXbm(x, iconY + 1, lock_icon, 8, 8);
     }
 #endif
+
+#if UI_SHOW_BATT_HOURS
+    // estimated hours of battery left, left of the battery and its icons (not while charging)
+    if (!charging) {
+      int x = iconX;
+  #ifdef PIN_BUZZER
+      if (_task->isBuzzerQuiet()) x -= 9;
+  #endif
+  #if UI_HAS_JOYSTICK
+      if (_task->isLocked()) x -= 9;
+  #endif
+      const int hours = _task->getBattHoursLeft();
+      char runtime[8];
+      if (hours < 0) {
+        strcpy(runtime, "--h");
+      } else if (hours > 99) {
+        strcpy(runtime, ">99h");
+      } else if (hours == 0) {
+        strcpy(runtime, "<1h");
+      } else {
+        snprintf(runtime, sizeof(runtime), "%dh", hours);
+      }
+      display.setColor(UIColor::title_txt);
+      display.drawTextRightAlign(x - 3, iconY + 1, runtime);
+    }
+#endif
   }
 
   CayenneLPP sensors_lpp;
@@ -1262,6 +1288,14 @@ void UITask::loop() {
 
 #ifdef PIN_VIBRATION
   vibration.loop();
+#endif
+
+#if UI_SHOW_BATT_HOURS
+  // keep the runtime estimate going while the display is off
+  if ((long)(millis() - _next_batt_runtime) >= 0) {
+    _next_batt_runtime = millis() + 10000;
+    _batt_runtime.update(getBattMilliVolts(), board.isExternalPowered(), millis());
+  }
 #endif
 
 #ifdef AUTO_SHUTDOWN_MILLIVOLTS
