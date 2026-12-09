@@ -9,7 +9,8 @@
 // UBX-NAV-PVT. Same behaviour as MicroNMEALocationProvider: last fix, periodic
 // acquisition (`gps period`), first-fix timeout, one-shot acquisition, clock sync.
 // With GPS_UBX_PSM_PERIOD the receiver sleeps between fixes on its own: leave the GPS
-// on and `gps period` at 0, the last fix is kept between updates.
+// on and `gps period` at 0, the last fix is kept between updates. Power save starts
+// only after a good fix (and the clock sync); until then the receiver tracks at 1 Hz.
 // GPS_UBX_DEBUG prints each NAV-PVT and the `gps diag` line every 5 s on Serial.
 
 #ifndef GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
@@ -54,6 +55,8 @@ class UbxLocationProvider : public LocationProvider {
     unsigned long _last_time_sync = 0;
     unsigned long _next_config = 0;
     uint32_t _config_retry_ms = 2000;
+    unsigned long _psm_fix_ms = 0;     // first 3D fix since the receiver was configured, 0 = none
+    unsigned long _next_psm = 0;
     uint32_t _gpsPeriodSeconds = 0;
     uint32_t _firstFixTimeoutSeconds = GPS_FIRST_FIX_TIMEOUT_MS / 1000UL;
     unsigned long _nextAcquisition = 0;
@@ -180,6 +183,10 @@ class UbxLocationProvider : public LocationProvider {
         }
         // after a 2D fix the GPS stays on (up to the acquisition timeout) for a 3D fix
         if (currentFixMode() == 3) _goodFixInWindow = true;
+        if (currentFixMode() == 3 && _psm_fix_ms == 0 && _driver->isConfigured()) {
+            _psm_fix_ms = millis();
+            if (_psm_fix_ms == 0) _psm_fix_ms = 1;
+        }
         if (_acquiringPeriodically && _goodFixInWindow && timeSyncSettled() &&
             (_pvt.satellites >= GPS_MIN_SATS_FOR_FIX ||
              (uint32_t)(millis() - _firstFixInWindow) >= GPS_FIX_SETTLE_MS)) {
@@ -348,6 +355,7 @@ public:
         }
 
         // (re)apply the UBX setup after power-up or reset, retrying until acknowledged
+        if (!_driver->isConfigured()) _psm_fix_ms = 0;   // configure() selects full power
         if (_driver->isActive() && !_driver->isConfigured() && (long)(millis() - _next_config) >= 0) {
             // configure() blocks while it waits for the ACK: back off up to 30 s
             if (!_driver->configure()) {
@@ -372,6 +380,15 @@ public:
 #endif
                 onPvt();
             }
+        }
+
+        // power save once the receiver has a good fix and the clock sync has had its chance
+        if (UbxGpsDriver::powerSaveConfigured() && _psm_fix_ms != 0 && _driver->isActive() &&
+            _driver->isConfigured() && !_driver->isPowerSaveActive() && timeSyncSettled() &&
+            (long)(millis() - _next_psm) >= 0 &&
+            ((pvtCurrent() && _pvt.satellites >= GPS_MIN_SATS_FOR_FIX) ||
+             (uint32_t)(millis() - _psm_fix_ms) >= GPS_FIX_SETTLE_MS)) {
+            if (!_driver->setPowerSave(true)) _next_psm = millis() + 30000;   // retry later
         }
 
         if (_acquiringPeriodically) {

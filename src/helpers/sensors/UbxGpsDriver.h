@@ -250,7 +250,8 @@ public:
         wake();   // it may be asleep in power save mode
         _configured = valset(required, sizeof(required) / sizeof(required[0]), timeout_ms);
         if (_configured) valset(optional, sizeof(optional) / sizeof(optional[0]), timeout_ms);
-        if (_configured) configurePowerSave(timeout_ms);
+        // full power until the location provider has a good fix (see setPowerSave())
+        if (_configured) setPowerSave(false, timeout_ms);
         return _configured;
     }
 
@@ -259,8 +260,10 @@ public:
     //    tracks for GPS_UBX_PSM_ONTIME seconds and sleeps again.
     //  - cyclic tracking (PSMCT): the receiver keeps tracking with one measurement every
     //    GPS_UBX_PSM_PERIOD seconds (set with CFG-RATE-MEAS) and idles in between.
-    // With GPS_UBX_PSM_PERIOD 0, turns off a power save mode left in battery-backed RAM.
-    bool configurePowerSave(uint32_t timeout_ms = GPS_UBX_ACK_TIMEOUT_MS) {
+    // Power save only starts once the receiver has a fix: a cold start needs continuous
+    // tracking to download the satellite data. enable = false (or GPS_UBX_PSM_PERIOD 0)
+    // selects full power, which also clears a power save mode left in battery-backed RAM.
+    bool setPowerSave(bool enable, uint32_t timeout_ms = GPS_UBX_ACK_TIMEOUT_MS) {
         static const CfgItem psmct[] = {
             { 0x30210001, 2, GPS_UBX_PSM_PERIOD * 1000UL },  // CFG-RATE-MEAS: the PSMCT period
             { 0x10d0000a, 1, 1 },                   // CFG-PM-UPDATEEPH: keep ephemeris fresh
@@ -277,18 +280,20 @@ public:
         static const CfgItem full[] = {
             { 0x20d00001, 1, 0 },                   // CFG-PM-OPERATEMODE: FULL
         };
-        if (GPS_UBX_PSM_PERIOD > 0 && GPS_UBX_PSM_MODE == 2) {
-            _psmActive = valset(psmct, sizeof(psmct) / sizeof(psmct[0]), timeout_ms);
-            MESH_DEBUG_PRINTLN("UBX GPS cyclic tracking %s", _psmActive ? "on" : "refused");
-        } else if (GPS_UBX_PSM_PERIOD > 0) {
-            _psmActive = valset(psm, sizeof(psm) / sizeof(psm[0]), timeout_ms);
-            MESH_DEBUG_PRINTLN("UBX GPS power save %s", _psmActive ? "on" : "refused");
-        } else {
+        if (!enable || GPS_UBX_PSM_PERIOD == 0) {
             valset(full, sizeof(full) / sizeof(full[0]), timeout_ms);
             _psmActive = false;
+        } else if (GPS_UBX_PSM_MODE == 2) {
+            _psmActive = valset(psmct, sizeof(psmct) / sizeof(psmct[0]), timeout_ms);
+            MESH_DEBUG_PRINTLN("UBX GPS cyclic tracking %s", _psmActive ? "on" : "refused");
+        } else {
+            _psmActive = valset(psm, sizeof(psm) / sizeof(psm[0]), timeout_ms);
+            MESH_DEBUG_PRINTLN("UBX GPS power save %s", _psmActive ? "on" : "refused");
         }
         return _psmActive;
     }
+
+    static constexpr bool powerSaveConfigured() { return GPS_UBX_PSM_PERIOD > 0; }
 
     bool isConfigured() const { return _configured; }
     bool isPowerSaveActive() const { return _psmActive; }
